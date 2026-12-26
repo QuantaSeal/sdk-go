@@ -1,0 +1,128 @@
+{
+  "format": "quantaseal-private-vault-v2",
+  "vault_key": "qsvk1_000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f_630dcd29",
+  "key_id": "e9b832e0545cd371826d1078fde3b644",
+  "write_proof": "e2c26ce923791ab372035625491604e8df2fcd348558869d21a22015e72d4853",
+  "entries": [
+    {
+      "label": {
+        "name": "prod-login",
+        "type": "oauth2_client",
+        "metadata": {}
+      },
+      "secret": {
+        "client_id": "abc",
+        "client_secret": "s3cr3t"
+      },
+      "payload": {
+        "v": 2,
+        "alg": "AES-256-GCM",
+        "kdf": "HKDF-SHA-512",
+        "key_id": "e9b832e0545cd371826d1078fde3b644",
+        "item_id": "01010101010101010101010101010101",
+        "revision": 1,
+        "salt": "EBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBA=",
+        "label": {
+          "nonce": "ERERERERERERERER",
+          "ciphertext": "J4Qnk4Ae+qkWAyIWzWjccJM6GfNVYruEImheHVfDKdsjxXiGNb9NKaC2qI0q1jjIedqbiJbcIVcMNGhUJ2bY0uwOBtJIwKUW8+ur2vU2IYgxSiXiaHxW+iUyORN4emxdJ2h3tUxpwwXMOWxjU3XbGmbz+JYUB4qcVjsRIGNEcY6e6DErKMMjlV3kAk5uu+ZJ/NnJLMYXP69CQ23AJlQV2HFj6/4KyR4Xvd0xTbjZUHwNeLeE4ot3oQ3dyscnAyECmujfdT8QLjZq0s6WTFXGfU4mh/Uz8VtCoDHaLqkpeEJGg07AxHHdlgMlz2xTZ0IrPabeqwr0yfxS7DIBWMb3a7lShCtxWP11jSu8Susf3Ks="
+        },
+        "secret": {
+          "nonce": "EhISEhISEhISEhIS",
+          "ciphertext": "X3x+1EEUAp247TMKowMjPHCOQNlyLeQ12UjLla4rPCmphH1R4O0bceWATp/6nVvl3wtJxAs5wcwqfi2QpBqM9U3tl08I2YXtFQsHONL0Eufhgx30XlRsef/SX+kDDGvxzTCJQdt6QKVvPpTvUQk5f91WKDy3OJoFMuPVSffysH3/rf0yCZ1gG7IpNj4G0xeW5wrcDTVWNTtLm0+NgHGffyWP7pyj0L4uydSIMnAhHGY3eqx5IaTxGEeOxmAinXTKMRz6KBqvP2N4dJK1tTH+OFuUa6x3nkQptO+LTz9E3Z5p7eDfOTD1pNThs0WAVtf4kz4Mz051hd/Mt7sS7337G0tfEcfLZHBIV0RbGDioYo0="
+        }
+      }
+    },
+    {
+      "label": {
+        "name": "Zürich – 鍵 <&>",
+        "type": "database_dsn",
+        "metadata": {
+          "owner": "Team Ä"
+        }
+      },
+      "secret": {
+        "password": "pä$$wörd ✓ <&>",
+        "port": 5432,
+        "tls": true
+      },
+      "payload": {
+        "v": 2,
+        "alg": "AES-256-GCM",
+        "kdf": "HKDF-SHA-512",
+        "key_id": "e9b832e0545cd371826d1078fde3b644",
+        "item_id": "02020202020202020202020202020202",
+        "revision": 2,
+        "salt": "ICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICA=",
+        "label": {
+          "nonce": "ISEhISEhISEhISEh",
+          "ciphertext": "Zjj3RNx3WQqpJ0KS4Z22zW0rUhj5Rp0gPAziZ/Cmt1HWIPNyDJz4Hrc1orxyIMX20XOXTAtjP9N9rQxvqeNo625DOukBPID/vWUtS+7ALKACJmzqSJ5ikiSet6lHzdZoE2OC+Ow61jh6RgA7+SBjS5ZcF41nKloh7lRjuQTFPWqHLGd+xUoe1JfI7fMWBBXUD4Y2hejM2TixMeFbocS3rvupnmEwIeVQJ4VeXHzLmU8LRF5FBL3AVZ8H7IK32+TkndCp+9g4WMbIEt45eN71ugGNJPqAhHgqsYeM0/67LFt7BLSCzw8OMVWC5I5/Tvh6HHDB8Micp9SZcqgKYElg+wJGkQdWFqjw5TgBWDhefJw="
+        },
+        "secret": {
+          "nonce": "IiIiIiIiIiIiIiIi",
+          "ciphertext": "WVtmDMZ3ne2kaamTqL10SJO2qwzYivFQjnnhDHZUD4Pa9Gp0FVkVyNnPyB3PrP7KzvtZMYsmWnBZcsR6EUlv52wcvS4OoXJbqNwUxcf3WdD0PQiUw51ZlQIxVFQJXaUEoG5PKhaVdSJa4HTgdJE5bZRQivi6gyMTR4L1BzF2EGd9DubPdc0S4IXGhiLGsgV/Cmbvg30p7/e2joc0MbatQoHxZl9RI1j3FP669SM29NKfWSwFp8VQjGfswKBJk+PiopFafZ376+ZATeJ7JjN5kAH1uoBTSsucEzB6jF+RKttGAnebDJiXfrupvyPvoRm+cNxH9JXGTz91LW6MLu7WNqGipGl7tRfcAWMTrVervV8="
+        }
+      }
+    },
+    {
+      "label": {
+        "name": "long",
+        "type": "ssh_key",
+        "metadata": {}
+      },
+      "secret": {
+        "private_key": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      },
+      "payload": {
+        "v": 2,
+        "alg": "AES-256-GCM",
+        "kdf": "HKDF-SHA-512",
+        "key_id": "e9b832e0545cd371826d1078fde3b644",
+        "item_id": "03030303030303030303030303030303",
+        "revision": 3,
+        "salt": "MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA=",
+        "label": {
+          "nonce": "MTExMTExMTExMTEx",
+          "ciphertext": "aCBP/Gjkq/vwR+bNglfbE/qfO1BQ7JL1cYmuMl2b9dhy9dpsLj/txQL9y+/Tprq+V32PaTy48VYsPlE1nJTMJiYRNm63hdeahj0MKtnV/+llXOqy3bX1Mhj4oeDzUKKGypUkqijLTK2anU0LffZTScagddHlIJD4GCGfMOJmgUKoIqS/nUklvj72hTEmpVwi41hrnqkxrXKSzRj4e6h9yttcdzZncoaqCyZ5SbtIWubVXQ3Db6kq1iqjCbLIeGXs7r/iyN6L4nVSRXBw/zYwFtm1N4LfIlfciQAfKKqjWqEUmhfNh78c/x8qv3Xt4tJmFq//vv7gJ+7M9mvJDNZz7n1GhQ7Qx7ZcvUbDpLP+vHI="
+        },
+        "secret": {
+          "nonce": "MjIyMjIyMjIyMjIy",
+          "ciphertext": "y8UjTTleHkb/oCefGH8REOFfTyXSd1JAm6OT25TmKn4wURArrxTf4ZvkSONpsQICKX0GUt7QJKrWShwZSUTulrLb27K8N+TUv0uzKfxmUr9RgpSlH8T2nEnQWP8vjhLnrcfG1qpONyjHd0hvXeIOAv3j32lOCBccNW7XORaLiytkQbmuWc9AeBhRS8WXd2zrxCy5w2Wj5ub9ZQHnBKaNRgdpLpb6i0sWqeVD8fTmE2EljFYSKUpwarOuYDDXHjE5IBRcEFMmDepZS2DlFebBAtb4Mq/FdSIX0Dow9WorJClRVy3D7bBFDBIihQP04I6bMID6pd4+DMeA98TUOdqayIcxe15Ao4587gUlFC7/h+6T4lIx++LagFD9zrDzNuq6P5SYMkqJ1lRWc8rT57B8KzVipzhFmN1wT80Oi+T2b3Cbibw+qpvXY8j7qzC8LVHRTgUFaNHsEB25NbGQtz0bFcc0PQmn+UIAsj1Ph7UkzFiv7XcS87TGBo9hSIPAs7f04r3S/p8RAzO1rVpX2IgmHz0NoMTg2qfYAsCD/yDgUeGkjAacxjxJ/gCZ1nY9CLx0k9NRyhBW3IGwzywSilp3FbcbHTD0iWYlKhjXJQPX6b2JXUopNqArneDiYC59w2RH2lx10nUtPRcBgcwnpzEF9n5bwkeQ4JZWNNd2DzPIBq9/MlQ3dba7mQP43J58rQrZ0a6Rpk9Mqf1f+iUuoPTEYLSwKGY/w5rPSYzhKMj52ESEkCVKFVxz2lP3RVU0TQAwS/abU4IqG8jDQ0QZeL4ilpKajr0oCTN2s+rRsWbdHgkGeP3ASXA/Mz0qmgYC+y4sxluBRVTBif46BF0TvEJOr2Gqazl7eCJKurSSX+RHfIDSCT9inEOtwMey9rif0lkYkFDTbsk0BXAoxIMsE43oiLUXLsaD1dxsHMZFQV/FW1Pljgf3xkxdfaGS8SsP6903FbfcAsRubYczT3A3FHMjtlGE9lFQ43CjQDG4LThIIZUhv767pneG5vHuvgGU0/3/GwMU7pM4YAfdklHXkBJ62w=="
+        }
+      }
+    }
+  ],
+  "manifest": {
+    "version": 7,
+    "items": {
+      "01010101010101010101010101010101": 1,
+      "02020202020202020202020202020202": 2,
+      "03030303030303030303030303030303": 3
+    },
+    "deleted": {
+      "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a": 4
+    },
+    "payload": {
+      "v": 2,
+      "alg": "AES-256-GCM",
+      "kdf": "HKDF-SHA-512",
+      "key_id": "e9b832e0545cd371826d1078fde3b644",
+      "version": 7,
+      "salt": "UFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFA=",
+      "content": {
+        "nonce": "UVFRUVFRUVFRUVFR",
+        "ciphertext": "Nx8tEh7aNvJ6P397o0hiXyLZp0hQaydlpWKmGyjGXPSLhq3xu+s8gMcNrKDcGkuAayHvPD3MsNKAR08cvZJqitUVMwnT/IWA6otsjeK+cRUAozjJzonUHFW0/s2+mvuKnMS8f1lUw0px/LPkFp3xnnfp1DZT/sSr1UsLrDILtZxaipUdlacKPS7XrsZv1PZY3Y8fCbROhRyFDQtrJTVgCDD1P8nKn+gHbHu8dfs+BGpE9sQveOcPkbQC57eYrjRawVqVcTr38KhKvXJ0SD0R1ntv76Dly8Q1OrBElymIyPXPLynLtquZhbNS4HfW14TgiUG4eZN8EFmmgEgNuT4qjCc+crZlH94M4dX5fSCqW+w="
+      }
+    }
+  },
+  "access_code": {
+    "code": "qsvi1_6465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f80818283_e3e16780",
+    "request": {
+      "invite_id": "590ed483ae19a288e6cd2bdaa57099f0",
+      "key_id": "e9b832e0545cd371826d1078fde3b644",
+      "wrapped_key": {
+        "nonce": "CQkJCQkJCQkJCQkJ",
+        "ciphertext": "XhAC8wZG+PQhAB8JI2haCZbFnaZYN8dT+5sTzjzrjdPZ3BYohdZWJR8GAOCfSanE"
+      }
+    }
+  }
+}

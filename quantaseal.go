@@ -7,19 +7,22 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
 const (
 	DefaultTimeout = 30 * time.Second
-	UserAgent      = "quantaseal-go-sdk/0.2.0"
+	UserAgent      = "quantaseal-go-sdk/0.6.0"
 )
 
 type Json = map[string]any
@@ -28,6 +31,10 @@ type Client struct {
 	BaseURL    string
 	APIKey     string
 	HTTPClient *http.Client
+	VaultKey   *VaultKey
+
+	vaultMu   sync.Mutex
+	vaultSeen map[string]int
 }
 
 func New(baseURL, apiKey string) *Client {
@@ -201,6 +208,8 @@ func (c *Client) Health(ctx context.Context) (Json, error) {
 type EncryptOptions struct {
 	Algorithm         string `json:"algorithm,omitempty"`
 	EncryptionContext Json   `json:"encryption_context,omitempty"`
+	// ReadableByQuantaseal lets the server encrypt, and see the data, although a VaultKey is set.
+	ReadableByQuantaseal bool `json:"-"`
 }
 
 type EncryptResult struct {
@@ -208,9 +217,18 @@ type EncryptResult struct {
 	EncryptionMetadata Json   `json:"encryption_metadata"`
 	Signature          string `json:"signature"`
 	Envelope           Json   `json:"envelope"`
+	// EncryptedLocally means that the VaultKey was used here and nothing was sent. Signature is then empty.
+	EncryptedLocally bool `json:"-"`
 }
 
+// Encrypt works on this machine when the client has a VaultKey, and on the server otherwise.
 func (c *Client) Encrypt(ctx context.Context, plaintext []byte, opts *EncryptOptions) (*EncryptResult, error) {
+	if opts == nil {
+		opts = &EncryptOptions{}
+	}
+	if c.VaultKey != nil && !opts.ReadableByQuantaseal {
+		return c.VaultKey.encrypt(plaintext, opts.EncryptionContext)
+	}
 	body := Json{"plaintext": base64.StdEncoding.EncodeToString(plaintext)}
 	if err := mergeOptions(body, opts); err != nil {
 		return nil, err
@@ -226,9 +244,15 @@ type DecryptResult struct {
 	Plaintext          string `json:"plaintext"`
 	SignatureValid     bool   `json:"signature_valid"`
 	EncryptionMetadata Json   `json:"encryption_metadata"`
+	DecryptedLocally   bool   `json:"-"`
 }
 
+// Decrypt opens data that a VaultKey encrypted on this machine; the encryption context is then in
+// EncryptionMetadata["encryption_context"]. The server opens everything else.
 func (c *Client) Decrypt(ctx context.Context, envelope Json) (*DecryptResult, error) {
+	if envelope["format"] == privateDataFormat {
+		return c.VaultKey.decrypt(envelope)
+	}
 	raw, err := c.call(ctx, http.MethodPost, "/api/v2/encryption/decrypt", nil, Json{"envelope": envelope})
 	if err != nil {
 		return nil, err
@@ -238,6 +262,8 @@ func (c *Client) Decrypt(ctx context.Context, envelope Json) (*DecryptResult, er
 
 type SignOptions struct {
 	Algorithm string `json:"algorithm,omitempty"`
+	// ReadableByQuantaseal sends the data itself and not a salted digest, although a VaultKey is set.
+	ReadableByQuantaseal bool `json:"-"`
 }
 
 type SignResult struct {
@@ -245,9 +271,23 @@ type SignResult struct {
 	HMACSignature string `json:"hmac_signature"`
 	PublicKey     string `json:"public_key"`
 	Algorithm     string `json:"algorithm"`
+	// Salt is set when a client with a VaultKey signed a digest of the data. VerifySigned needs it.
+	Salt []byte `json:"salt,omitempty"`
 }
 
+// Sign shows QuantaSeal only a salted digest of the data when the client has a VaultKey.
 func (c *Client) Sign(ctx context.Context, data []byte, opts *SignOptions) (*SignResult, error) {
+	if opts == nil {
+		opts = &SignOptions{}
+	}
+	var salt []byte
+	if c.VaultKey != nil && !opts.ReadableByQuantaseal {
+		var err error
+		if salt, err = randomBytes(32); err != nil {
+			return nil, err
+		}
+		data = digestToSign(data, salt)
+	}
 	body := Json{"data": base64.StdEncoding.EncodeToString(data)}
 	if err := mergeOptions(body, opts); err != nil {
 		return nil, err
@@ -256,7 +296,12 @@ func (c *Client) Sign(ctx context.Context, data []byte, opts *SignOptions) (*Sig
 	if err != nil {
 		return nil, err
 	}
-	return decodeDataPtr[SignResult](raw)
+	signed, err := decodeDataPtr[SignResult](raw)
+	if err != nil {
+		return nil, err
+	}
+	signed.Salt = salt
+	return signed, nil
 }
 
 type VerifyResult struct {
@@ -281,6 +326,14 @@ func (c *Client) Verify(ctx context.Context, data []byte, signature, hmacSignatu
 	return decodeDataPtr[VerifyResult](raw)
 }
 
+// VerifySigned checks the result of Sign, also when it was made over a digest.
+func (c *Client) VerifySigned(ctx context.Context, data []byte, signed *SignResult) (*VerifyResult, error) {
+	if len(signed.Salt) > 0 {
+		data = digestToSign(data, signed.Salt)
+	}
+	return c.Verify(ctx, data, signed.Signature, signed.HMACSignature, signed.PublicKey)
+}
+
 func decodeDataPtr[T any](raw []byte) (*T, error) {
 	data, err := decodeData[T](raw)
 	if err != nil {
@@ -294,8 +347,143 @@ type VaultSealOptions struct {
 	Metadata Json `json:"metadata,omitempty"`
 }
 
+type PrivateVaultStatus struct {
+	Mode            string  `json:"mode"`
+	KeyID           *string `json:"key_id"`
+	ConfiguredAt    *string `json:"configured_at"`
+	PrivateEntries  int     `json:"private_entries"`
+	ReadableEntries int     `json:"readable_entries"`
+}
+
+func (c *Client) PrivateVaultStatus(ctx context.Context) (*PrivateVaultStatus, error) {
+	raw, err := c.call(ctx, http.MethodGet, "/api/v2/vault/private", nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	return decodeDataPtr[PrivateVaultStatus](raw)
+}
+
+func (c *Client) UseVaultAccessCode(ctx context.Context, code string) (*VaultKey, error) {
+	inviteID, err := AccessCodeID(code)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := c.call(ctx, http.MethodPost, "/api/v2/vault/private/invites/claim", nil, Json{"invite_id": inviteID})
+	if err != nil {
+		return nil, err
+	}
+	claimed, err := decodeData[struct {
+		KeyID      string          `json:"key_id"`
+		WrappedKey WrappedVaultKey `json:"wrapped_key"`
+	}](raw)
+	if err != nil {
+		return nil, err
+	}
+	key, err := OpenAccessCode(code, claimed.KeyID, claimed.WrappedKey)
+	if err != nil {
+		return nil, err
+	}
+	c.VaultKey = key
+	return key, nil
+}
+
+const manifestPath = "/api/v2/vault/private/manifest"
+
+func (c *Client) sawManifest(keyID string, version int) bool {
+	c.vaultMu.Lock()
+	defer c.vaultMu.Unlock()
+	if version < c.vaultSeen[keyID] {
+		return false
+	}
+	if c.vaultSeen == nil {
+		c.vaultSeen = map[string]int{}
+	}
+	c.vaultSeen[keyID] = version
+	return true
+}
+
+func (c *Client) vaultManifest(ctx context.Context) (*VaultManifest, error) {
+	if c.VaultKey == nil {
+		return nil, nil
+	}
+	raw, err := c.call(ctx, http.MethodGet, manifestPath, nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	sealed, err := decodeData[*SealedManifest](raw)
+	if err != nil {
+		return nil, err
+	}
+	if sealed == nil {
+		if !c.sawManifest(c.VaultKey.keyID, 0) {
+			return nil, serverProblem("it no longer returns the sealed vault list")
+		}
+		return nil, nil
+	}
+	manifest, err := c.VaultKey.OpenManifest(sealed)
+	if err != nil {
+		return nil, err
+	}
+	if !c.sawManifest(c.VaultKey.keyID, manifest.Version) {
+		return nil, serverProblem("it returned an older list of this vault")
+	}
+	return manifest, nil
+}
+
+func (c *Client) recordVaultChange(ctx context.Context, entry *PrivateLabel, deleted bool) error {
+	for attempt := 1; ; attempt++ {
+		current, err := c.vaultManifest(ctx)
+		if err != nil {
+			return err
+		}
+		if current == nil {
+			return serverProblem("it did not return the sealed list of this vault")
+		}
+		next := current.after(entry.ItemID, entry.Revision, deleted)
+		body, err := c.VaultKey.manifestWrite(next)
+		if err != nil {
+			return err
+		}
+		_, err = c.call(ctx, http.MethodPut, manifestPath, nil, body)
+		var conflict *APIError
+		if errors.As(err, &conflict) && conflict.StatusCode == http.StatusConflict && attempt < 5 {
+			continue
+		}
+		if err == nil {
+			c.sawManifest(c.VaultKey.keyID, next.Version)
+		}
+		return err
+	}
+}
+
+func (c *Client) readableAllowed(ctx context.Context) error {
+	status, err := c.PrivateVaultStatus(ctx)
+	if err == nil && status.Mode == "private" {
+		return ErrVaultKeyMissing
+	}
+	return err
+}
+
 func (c *Client) VaultSeal(ctx context.Context, name, credentialType string, plaintext Json, opts *VaultSealOptions) (string, error) {
-	body := Json{"name": name, "credential_type": credentialType, "plaintext": plaintext}
+	body := Json{}
+	var payload *PrivatePayload
+	if c.VaultKey != nil {
+		label := EntryLabel{Name: name, Type: credentialType}
+		if opts != nil {
+			label.Metadata = opts.Metadata
+			opts = &VaultSealOptions{TTLDays: opts.TTLDays}
+		}
+		var err error
+		if payload, err = c.VaultKey.Seal(label, plaintext); err != nil {
+			return "", err
+		}
+		body["private_payload"], body["write_proof"] = payload, c.VaultKey.WriteProof()
+	} else {
+		if err := c.readableAllowed(ctx); err != nil {
+			return "", err
+		}
+		body["name"], body["credential_type"], body["plaintext"] = name, credentialType, plaintext
+	}
 	if err := mergeOptions(body, opts); err != nil {
 		return "", err
 	}
@@ -306,20 +494,50 @@ func (c *Client) VaultSeal(ctx context.Context, name, credentialType string, pla
 	sealed, err := decodeData[struct {
 		EntryID string `json:"entry_id"`
 	}](raw)
+	if err == nil && payload != nil {
+		err = c.recordVaultChange(ctx, &payload.PrivateLabel, false)
+	}
 	return sealed.EntryID, err
 }
 
 type VaultUnsealResult struct {
-	Plaintext      Json    `json:"plaintext"`
-	LastAccessedAt *string `json:"last_accessed_at"`
+	Plaintext      Json            `json:"plaintext"`
+	LastAccessedAt *string         `json:"last_accessed_at"`
+	Name           string          `json:"name"`
+	PrivatePayload *PrivatePayload `json:"private_payload"`
+	CredentialType string          `json:"-"`
+	Metadata       Json            `json:"-"`
 }
 
 func (c *Client) VaultUnseal(ctx context.Context, entryID string) (*VaultUnsealResult, error) {
+	manifest, err := c.vaultManifest(ctx)
+	if err != nil {
+		return nil, err
+	}
 	raw, err := c.call(ctx, http.MethodPost, pathf("/api/v2/vault/unseal/%s", entryID), nil, nil)
 	if err != nil {
 		return nil, err
 	}
-	return decodeDataPtr[VaultUnsealResult](raw)
+	result, err := decodeDataPtr[VaultUnsealResult](raw)
+	if err != nil || result.PrivatePayload == nil {
+		return result, err
+	}
+	if c.VaultKey == nil {
+		return nil, ErrVaultKeyMissing
+	}
+	label, err := c.VaultKey.OpenLabel(&result.PrivatePayload.PrivateLabel)
+	if err != nil {
+		return nil, err
+	}
+	secret, err := c.VaultKey.Open(result.PrivatePayload)
+	if err != nil {
+		return nil, err
+	}
+	if problem := manifest.problem(entryID, &result.PrivatePayload.PrivateLabel); problem != "" {
+		return nil, serverProblem(problem)
+	}
+	result.Plaintext, result.Name, result.CredentialType, result.Metadata = secret, label.Name, label.Type, label.Metadata
+	return result, nil
 }
 
 type VaultRotateResult struct {
@@ -335,6 +553,69 @@ func (c *Client) VaultRotate(ctx context.Context, entryID string) (*VaultRotateR
 	return decodeDataPtr[VaultRotateResult](raw)
 }
 
+func (c *Client) vaultEntry(ctx context.Context, entryID string) (*VaultEntry, error) {
+	entries, err := c.VaultList(ctx, false)
+	if err != nil {
+		return nil, err
+	}
+	for i := range entries {
+		if entries[i].ID == entryID {
+			return &entries[i], nil
+		}
+	}
+	return nil, fmt.Errorf("quantaseal: there is no active vault entry %s", entryID)
+}
+
+func (c *Client) sealReplacement(ctx context.Context, entryID string, plaintext Json) (*PrivatePayload, error) {
+	entry, err := c.vaultEntry(ctx, entryID)
+	if err != nil {
+		return nil, err
+	}
+	label := EntryLabel{Name: entry.Name, Type: entry.CredentialType, Metadata: entry.Metadata}
+	if !entry.IsPrivate {
+		return c.VaultKey.Seal(label, plaintext)
+	}
+	if entry.Problem != "" {
+		return nil, serverProblem(entry.Problem)
+	}
+	return c.VaultKey.sealAt(label, plaintext, entry.PrivateLabel.ItemID, entry.PrivateLabel.Revision+1)
+}
+
+func (c *Client) VaultReplace(ctx context.Context, entryID string, plaintext Json) (*VaultRotateResult, error) {
+	body := Json{"plaintext": plaintext}
+	var payload *PrivatePayload
+	var err error
+	if c.VaultKey == nil {
+		err = c.readableAllowed(ctx)
+	} else if payload, err = c.sealReplacement(ctx, entryID, plaintext); err == nil {
+		body = Json{"private_payload": payload, "write_proof": c.VaultKey.WriteProof()}
+	}
+	if err != nil {
+		return nil, err
+	}
+	raw, err := c.call(ctx, http.MethodPost, pathf("/api/v2/vault/rotate/%s", entryID), nil, body)
+	if err != nil {
+		return nil, err
+	}
+	if payload != nil {
+		if err := c.recordVaultChange(ctx, &payload.PrivateLabel, false); err != nil {
+			return nil, err
+		}
+	}
+	return decodeDataPtr[VaultRotateResult](raw)
+}
+
+func (c *Client) VaultMakePrivate(ctx context.Context, entryID string) (*VaultRotateResult, error) {
+	if c.VaultKey == nil {
+		return nil, ErrVaultKeyMissing
+	}
+	secret, err := c.VaultUnseal(ctx, entryID)
+	if err != nil {
+		return nil, err
+	}
+	return c.VaultReplace(ctx, entryID, secret.Plaintext)
+}
+
 type VaultEntry struct {
 	ID             string  `json:"id"`
 	Name           string  `json:"name"`
@@ -344,6 +625,16 @@ type VaultEntry struct {
 	CreatedAt      string  `json:"created_at"`
 	LastAccessedAt *string `json:"last_accessed_at"`
 	TTLExpiresAt   *string `json:"ttl_expires_at"`
+	IsPrivate      bool    `json:"is_private"`
+
+	PrivateLabel *PrivateLabel `json:"private_label"`
+	Metadata     Json          `json:"metadata"`
+	Problem      string        `json:"-"`
+}
+
+type VaultCheck struct {
+	Missing  []string
+	Problems []VaultEntry
 }
 
 func (c *Client) VaultList(ctx context.Context, includeInactive bool) ([]VaultEntry, error) {
@@ -351,25 +642,111 @@ func (c *Client) VaultList(ctx context.Context, includeInactive bool) ([]VaultEn
 	if includeInactive {
 		query.Set("include_inactive", "true")
 	}
+	manifest, err := c.vaultManifest(ctx)
+	if err != nil {
+		return nil, err
+	}
 	raw, err := c.call(ctx, http.MethodGet, "/api/v2/vault/entries", query, nil)
 	if err != nil {
 		return nil, err
 	}
-	return decodeData[[]VaultEntry](raw)
+	entries, err := decodeData[[]VaultEntry](raw)
+	if err != nil || c.VaultKey == nil {
+		return entries, err
+	}
+	for i := range entries {
+		if entries[i].IsPrivate {
+			c.openVaultLabel(&entries[i], manifest)
+		}
+	}
+	return entries, nil
+}
+
+func (c *Client) openVaultLabel(entry *VaultEntry, manifest *VaultManifest) {
+	label, err := c.VaultKey.OpenLabel(entry.PrivateLabel)
+	if err != nil {
+		entry.Problem = err.Error()
+		return
+	}
+	entry.Name, entry.CredentialType, entry.Metadata = label.Name, label.Type, label.Metadata
+	if entry.IsActive {
+		entry.Problem = manifest.problem(entry.ID, entry.PrivateLabel)
+	}
+}
+
+func (c *Client) VaultCheck(ctx context.Context) (*VaultCheck, error) {
+	if c.VaultKey == nil {
+		return nil, ErrVaultKeyMissing
+	}
+	before, err := c.vaultManifest(ctx)
+	if err != nil {
+		return nil, err
+	}
+	entries, err := c.VaultList(ctx, false)
+	if err != nil {
+		return nil, err
+	}
+	after, err := c.vaultManifest(ctx)
+	if err != nil {
+		return nil, err
+	}
+	result, returned := &VaultCheck{}, map[string]bool{}
+	for _, entry := range entries {
+		returned[itemID(entry.ID)] = true
+		if entry.Problem != "" {
+			result.Problems = append(result.Problems, entry)
+		}
+	}
+	if before == nil || after == nil {
+		return result, nil
+	}
+	for id := range before.Items {
+		if _, listed := after.Items[id]; listed && !returned[id] {
+			result.Missing = append(result.Missing, id)
+		}
+	}
+	slices.Sort(result.Missing)
+	return result, nil
 }
 
 func (c *Client) VaultDelete(ctx context.Context, entryID string) error {
+	var label *PrivateLabel
+	if c.VaultKey != nil {
+		entry, err := c.vaultEntry(ctx, entryID)
+		if err != nil {
+			return err
+		}
+		label = entry.PrivateLabel
+	}
 	_, err := c.call(ctx, http.MethodDelete, pathf("/api/v2/vault/entries/%s", entryID), nil, nil)
-	return err
+	if err != nil || label == nil {
+		return err
+	}
+	return c.recordVaultChange(ctx, label, true)
 }
 
 type ProxyCreateIntegrationOptions struct {
 	EndpointURL       string   `json:"endpoint_url,omitempty"`
 	Config            Json     `json:"config,omitempty"`
 	AllowedOperations []string `json:"allowed_operations,omitempty"`
+	// ReadableByQuantaseal accepts that QuantaSeal can read the login and traffic. An account
+	// with a private vault needs it to save a Config.
+	ReadableByQuantaseal bool `json:"readable_by_quantaseal,omitempty"`
+}
+
+func (c *Client) mayBeRead(config Json, accepted bool) error {
+	if config != nil && c.VaultKey != nil && !accepted {
+		return ErrConnectionReadable
+	}
+	return nil
 }
 
 func (c *Client) ProxyCreateIntegration(ctx context.Context, name string, systemType string, opts *ProxyCreateIntegrationOptions) (Json, error) {
+	if opts != nil {
+		if err := c.mayBeRead(opts.Config, opts.ReadableByQuantaseal); err != nil {
+			return nil, err
+		}
+	}
 	body := Json{"name": name, "system_type": systemType}
 	if err := mergeOptions(body, opts); err != nil {
 		return nil, err
@@ -412,9 +789,17 @@ type ProxyUpdateIntegrationOptions struct {
 	SystemType  string `json:"system_type,omitempty"`
 	EndpointURL string `json:"endpoint_url,omitempty"`
 	Config      Json   `json:"config,omitempty"`
+	// ReadableByQuantaseal accepts that QuantaSeal can read the login and traffic. An account
+	// with a private vault needs it to save a Config.
+	ReadableByQuantaseal bool `json:"readable_by_quantaseal,omitempty"`
 }
 
 func (c *Client) ProxyUpdateIntegration(ctx context.Context, integrationID string, opts *ProxyUpdateIntegrationOptions) (Json, error) {
+	if opts != nil {
+		if err := c.mayBeRead(opts.Config, opts.ReadableByQuantaseal); err != nil {
+			return nil, err
+		}
+	}
 	body := Json{}
 	if err := mergeOptions(body, opts); err != nil {
 		return nil, err
@@ -685,7 +1070,11 @@ func (c *Client) DiscoveryListObjects(ctx context.Context, integrationID string)
 	return decodeData[[]any](raw)
 }
 
+// FilesEncrypt works on this machine when the client has a VaultKey, and on the server otherwise.
 func (c *Client) FilesEncrypt(ctx context.Context, filename string, data []byte) (Json, error) {
+	if c.VaultKey != nil {
+		return c.VaultKey.encryptFile(filename, data)
+	}
 	body := Json{"filename": filename, "data": base64.StdEncoding.EncodeToString(data)}
 	raw, err := c.call(ctx, "POST", "/api/v2/files/encrypt", nil, body)
 	if err != nil {
@@ -695,6 +1084,9 @@ func (c *Client) FilesEncrypt(ctx context.Context, filename string, data []byte)
 }
 
 func (c *Client) FilesDecrypt(ctx context.Context, encryptedData string) (Json, error) {
+	if sealed, err := base64.StdEncoding.DecodeString(encryptedData); err == nil && isSealed(sealed) {
+		return c.VaultKey.decryptFile(sealed)
+	}
 	body := Json{"encrypted_data": encryptedData}
 	raw, err := c.call(ctx, "POST", "/api/v2/files/decrypt", nil, body)
 	if err != nil {
@@ -775,9 +1167,14 @@ type SyncCreateJobOptions struct {
 	Mode             string `json:"mode,omitempty"`
 	ConflictStrategy string `json:"conflict_strategy,omitempty"`
 	BatchSize        int    `json:"batch_size,omitempty"`
+	// ReadableByQuantaseal accepts that QuantaSeal sees the data. A client with a VaultKey needs it.
+	ReadableByQuantaseal bool `json:"-"`
 }
 
 func (c *Client) SyncCreateJob(ctx context.Context, sourceIntegrationID string, targetIntegrationID string, sourceObject string, targetObject string, opts *SyncCreateJobOptions) (Json, error) {
+	if err := c.mayReadData(opts != nil && opts.ReadableByQuantaseal); err != nil {
+		return nil, err
+	}
 	body := Json{"source_integration_id": sourceIntegrationID, "target_integration_id": targetIntegrationID, "source_object": sourceObject, "target_object": targetObject}
 	if err := mergeOptions(body, opts); err != nil {
 		return nil, err
@@ -846,9 +1243,14 @@ func (c *Client) SyncCancelJob(ctx context.Context, jobID string) error {
 
 type WorkflowsCreateOptions struct {
 	Description string `json:"description,omitempty"`
+	// ReadableByQuantaseal accepts that QuantaSeal sees the data. A client with a VaultKey needs it.
+	ReadableByQuantaseal bool `json:"-"`
 }
 
 func (c *Client) WorkflowsCreate(ctx context.Context, name string, triggerConfig Json, steps []any, opts *WorkflowsCreateOptions) (Json, error) {
+	if err := c.mayReadData(opts != nil && opts.ReadableByQuantaseal); err != nil {
+		return nil, err
+	}
 	body := Json{"name": name, "trigger_config": triggerConfig, "steps": steps}
 	if err := mergeOptions(body, opts); err != nil {
 		return nil, err
@@ -891,9 +1293,14 @@ type WorkflowsUpdateOptions struct {
 	TriggerConfig Json   `json:"trigger_config,omitempty"`
 	Steps         []any  `json:"steps,omitempty"`
 	IsActive      *bool  `json:"is_active,omitempty"`
+	// ReadableByQuantaseal accepts that QuantaSeal sees the data. A client with a VaultKey needs it.
+	ReadableByQuantaseal bool `json:"-"`
 }
 
 func (c *Client) WorkflowsUpdate(ctx context.Context, workflowID string, opts *WorkflowsUpdateOptions) (Json, error) {
+	if err := c.mayReadData(opts != nil && opts.ReadableByQuantaseal); err != nil {
+		return nil, err
+	}
 	body := Json{}
 	if err := mergeOptions(body, opts); err != nil {
 		return nil, err
@@ -913,9 +1320,14 @@ func (c *Client) WorkflowsDelete(ctx context.Context, workflowID string) error {
 type WorkflowsExecuteOptions struct {
 	Payload Json `json:"payload,omitempty"`
 	Context Json `json:"context,omitempty"`
+	// ReadableByQuantaseal accepts that QuantaSeal sees the data. A client with a VaultKey needs it.
+	ReadableByQuantaseal bool `json:"-"`
 }
 
 func (c *Client) WorkflowsExecute(ctx context.Context, workflowID string, opts *WorkflowsExecuteOptions) (Json, error) {
+	if err := c.mayReadData(opts != nil && opts.ReadableByQuantaseal); err != nil {
+		return nil, err
+	}
 	body := Json{}
 	if err := mergeOptions(body, opts); err != nil {
 		return nil, err
@@ -948,9 +1360,19 @@ type TokenizeTokenizeOptions struct {
 	ContextTag    string `json:"context_tag,omitempty"`
 	Deterministic *bool  `json:"deterministic,omitempty"`
 	PreserveLast  int    `json:"preserve_last,omitempty"`
+	// ReadableByQuantaseal lets the server see the value and encrypt it, although a VaultKey is set.
+	ReadableByQuantaseal bool `json:"-"`
 }
 
+// TokenizeTokenize encrypts the value on this machine when the client has a VaultKey. With
+// Deterministic, QuantaSeal can tell that two requests were about the same value, but not which one.
 func (c *Client) TokenizeTokenize(ctx context.Context, value string, format string, opts *TokenizeTokenizeOptions) (Json, error) {
+	if opts == nil {
+		opts = &TokenizeTokenizeOptions{}
+	}
+	if c.VaultKey != nil && !opts.ReadableByQuantaseal {
+		return c.tokenizeHere(ctx, value, format, *opts)
+	}
 	body := Json{"value": value, "format": format}
 	if err := mergeOptions(body, opts); err != nil {
 		return nil, err
@@ -963,6 +1385,12 @@ func (c *Client) TokenizeTokenize(ctx context.Context, value string, format stri
 }
 
 func (c *Client) TokenizeDetokenize(ctx context.Context, token string) (Json, error) {
+	if c.VaultKey != nil {
+		opened, err := c.detokenizeHere(ctx, token)
+		if !isStatus(err, http.StatusNotFound) {
+			return opened, err
+		}
+	}
 	body := Json{"token": token}
 	raw, err := c.call(ctx, "POST", "/api/v2/tokenize/detokenize", nil, body)
 	if err != nil {
@@ -971,19 +1399,24 @@ func (c *Client) TokenizeDetokenize(ctx context.Context, token string) (Json, er
 	return decodeData[Json](raw)
 }
 
-func (c *Client) TokenizeListFormats(ctx context.Context) (Json, error) {
+func (c *Client) TokenizeListFormats(ctx context.Context) ([]Json, error) {
 	raw, err := c.call(ctx, "GET", "/api/v2/tokenize/formats", nil, nil)
 	if err != nil {
 		return nil, err
 	}
-	return decodeData[Json](raw)
+	return decodeData[[]Json](raw)
 }
 
 type WebhooksSignOptions struct {
 	IncludePQCSignature *bool `json:"include_pqc_signature,omitempty"`
+	// ReadableByQuantaseal accepts that QuantaSeal sees the data. A client with a VaultKey needs it.
+	ReadableByQuantaseal bool `json:"-"`
 }
 
 func (c *Client) WebhooksSign(ctx context.Context, integrationID string, payload Json, targetSystem string, opts *WebhooksSignOptions) (Json, error) {
+	if err := c.mayReadData(opts != nil && opts.ReadableByQuantaseal); err != nil {
+		return nil, err
+	}
 	body := Json{"integration_id": integrationID, "payload": payload, "target_system": targetSystem}
 	if err := mergeOptions(body, opts); err != nil {
 		return nil, err
@@ -997,9 +1430,14 @@ func (c *Client) WebhooksSign(ctx context.Context, integrationID string, payload
 
 type WebhooksVerifyOptions struct {
 	RequirePQCSignature *bool `json:"require_pqc_signature,omitempty"`
+	// ReadableByQuantaseal accepts that QuantaSeal sees the data. A client with a VaultKey needs it.
+	ReadableByQuantaseal bool `json:"-"`
 }
 
 func (c *Client) WebhooksVerify(ctx context.Context, integrationID string, payload string, headers Json, sourceSystem string, opts *WebhooksVerifyOptions) (Json, error) {
+	if err := c.mayReadData(opts != nil && opts.ReadableByQuantaseal); err != nil {
+		return nil, err
+	}
 	body := Json{"integration_id": integrationID, "payload": payload, "headers": headers, "source_system": sourceSystem}
 	if err := mergeOptions(body, opts); err != nil {
 		return nil, err
@@ -1011,12 +1449,16 @@ func (c *Client) WebhooksVerify(ctx context.Context, integrationID string, paylo
 	return decodeData[Json](raw)
 }
 
-func (c *Client) MFTListFiles(ctx context.Context) (Json, error) {
+func (c *Client) MFTListFiles(ctx context.Context) ([]Json, error) {
 	raw, err := c.call(ctx, "GET", "/api/v2/mft/files", nil, nil)
 	if err != nil {
 		return nil, err
 	}
-	return decodeData[Json](raw)
+	files, err := decodeData[[]Json](raw)
+	if err == nil && c.VaultKey != nil {
+		c.VaultKey.nameFiles(files)
+	}
+	return files, err
 }
 
 func (c *Client) MFTDownload(ctx context.Context, fileID string) ([]byte, error) {
@@ -1024,7 +1466,11 @@ func (c *Client) MFTDownload(ctx context.Context, fileID string) ([]byte, error)
 	if err != nil {
 		return nil, err
 	}
-	return raw, nil
+	if c.VaultKey == nil || !isSealed(raw) {
+		return raw, nil
+	}
+	content, _, err := c.VaultKey.openData(raw, "file", nil)
+	return content, err
 }
 
 func (c *Client) MFTReceipt(ctx context.Context, fileID string) (Json, error) {
@@ -1035,10 +1481,19 @@ func (c *Client) MFTReceipt(ctx context.Context, fileID string) (Json, error) {
 	return decodeData[Json](raw)
 }
 
+// MFTUpload encrypts the file and its name on this machine when the client has a VaultKey.
 func (c *Client) MFTUpload(ctx context.Context, filename string, content []byte, ttlDays int) (Json, error) {
+	sentName := filename
+	if c.VaultKey != nil {
+		var err error
+		if content, err = c.VaultKey.sealData(content, "file", privateHeader{Name: filename}); err != nil {
+			return nil, err
+		}
+		sentName = sealedFileName
+	}
 	var buf bytes.Buffer
 	w := multipart.NewWriter(&buf)
-	part, err := w.CreateFormFile("file", filename)
+	part, err := w.CreateFormFile("file", sentName)
 	if err != nil {
 		return nil, err
 	}
@@ -1057,7 +1512,11 @@ func (c *Client) MFTUpload(ctx context.Context, filename string, content []byte,
 	if err != nil {
 		return nil, err
 	}
-	return decodeData[Json](raw)
+	stored, err := decodeData[Json](raw)
+	if err == nil && c.VaultKey != nil {
+		stored["filename"], stored["is_private"] = filename, true
+	}
+	return stored, err
 }
 
 func (c *Client) MetricsApiUsage(ctx context.Context) (Json, error) {
